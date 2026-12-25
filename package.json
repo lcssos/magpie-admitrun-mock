@@ -7,6 +7,7 @@
   "files": [
     "index.mjs",
     "lib/",
+    "cursor-extension/",
     "page/",
     "scripts/",
     "README.md",
@@ -53,6 +54,7 @@
       "apiHost": "api2.cursor.sh",
       "caDir": "~/.config/magpie/admitrun-mock",
       "manageEnvironment": true,
+      "manageGitCommitExtension": true,
       "upstreamProxy": ""
     }
   }

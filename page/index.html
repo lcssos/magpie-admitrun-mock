@@ -21,7 +21,7 @@
     <dt>拦截 Host</dt><dd>api2.cursor.sh</dd>
     <dt>CA 目录</dt><dd>~/.config/magpie/admitrun-mock</dd>
     <dt>Mock 路径</dt><dd>/aiserver.v1.PrivateInferenceService/AdmitRun, /aiserver.v1.PrivateInferenceService/ReportUsage</dd>
-    <dt>自动配置</dt><dd>插件自动维护 HTTPS_PROXY / HTTP_PROXY / NO_PROXY / NODE_EXTRA_CA_CERTS / CURSOR_PRIVATE_INFERENCE_CONFIG 环境，并托管 Cursor 的 http.proxy / https.proxy（停用/卸载时恢复原值）</dd>
+    <dt>自动配置</dt><dd>插件自动维护 HTTPS_PROXY / HTTP_PROXY / NO_PROXY / NODE_EXTRA_CA_CERTS / CURSOR_PRIVATE_INFERENCE_CONFIG 环境，托管 Cursor 的 http.proxy / https.proxy，并安装本地 Git 提交信息扩展（接管 Generate Commit Message，使用本机 magpie 网关生成）</dd>
   </dl>
 </body>
 </html>

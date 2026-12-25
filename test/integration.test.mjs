@@ -9,15 +9,21 @@ import {
   certificateTrusted,
   cleanLegacyCursorSettings,
   CURSOR_BACKUP_SUFFIX,
+  cursorExtensionOwnershipPath,
+  cursorExtensionsPath,
   cursorProxyOwnershipPath,
   cursorSettingsPath,
   DEFAULT_PRIVATE_INFERENCE_TOML,
+  defaultGitCommitExtensionSourceDir,
+  ensureGitCommitExtension,
   ensureIntegration,
   ensurePrivateInferenceConfig,
   envScriptPath,
+  GIT_COMMIT_EXTENSION_ID,
   LAUNCH_AGENT_LABEL,
   launchAgentPlistPath,
   LEGACY_NO_PROXY,
+  removeGitCommitExtension,
   removeIntegration,
   restoreCursorProxySettings,
   syncCursorProxySettings,
@@ -49,6 +55,16 @@ describe("config options", () => {
     expect(c.upstreamProxy).toBe("");
     expect(c.upstreamProxySource).toBe("direct");
     expect(c.manageEnvironment).toBe(true);
+    expect(c.manageGitCommitExtension).toBe(true);
+  });
+
+  test("parses manageGitCommitExtension switch", () => {
+    const c = resolveConfig({
+      manageGitCommitExtension: false,
+      magpieSettingsPath: path.join(tmpRoot, "missing-magpie-settings.json"),
+      log: () => {},
+    });
+    expect(c.manageGitCommitExtension).toBe(false);
   });
 
   test("inherits magpie proxy setting when upstreamProxy is unset", () => {
@@ -252,6 +268,133 @@ describe("Cursor proxy ownership", () => {
   });
 });
 
+describe("Cursor git commit extension installation", () => {
+  test("installs the bundled extension, is idempotent, and backs up before updating", () => {
+    const home = path.join(tmpRoot, "extension-home");
+    const source = path.join(tmpRoot, "extension-source");
+    fs.mkdirSync(path.join(source, "lib"), { recursive: true });
+    fs.writeFileSync(path.join(source, "package.json"), JSON.stringify({
+      name: "magpie-git-commit",
+      publisher: "magpie-local",
+      version: "0.1.0",
+      main: "./extension.js",
+    }));
+    fs.writeFileSync(path.join(source, "extension.js"), "// v1\n");
+    fs.writeFileSync(path.join(source, "lib", "helper.cjs"), "module.exports = 1;\n");
+    const ownershipPath = cursorExtensionOwnershipPath(home);
+    const targetDir = path.join(cursorExtensionsPath(home), `${GIT_COMMIT_EXTENSION_ID}-0.1.0`);
+
+    const first = ensureGitCommitExtension({ homeDir: home, sourceDir: source });
+    expect(first.installed).toBe(true);
+    expect(first.changed).toBe(true);
+    expect(first.extensionId).toBe(GIT_COMMIT_EXTENSION_ID);
+    expect(first.version).toBe("0.1.0");
+    expect(first.path).toBe(targetDir);
+    expect(fs.readFileSync(path.join(targetDir, "extension.js"), "utf8")).toBe("// v1\n");
+    expect(fs.readFileSync(path.join(targetDir, "lib", "helper.cjs"), "utf8")).toBe("module.exports = 1;\n");
+    expect(fs.existsSync(ownershipPath)).toBe(true);
+    const ownership = JSON.parse(fs.readFileSync(ownershipPath, "utf8"));
+    expect(ownership.path).toBe(targetDir);
+    expect(ownership.extensionId).toBe(GIT_COMMIT_EXTENSION_ID);
+
+    const second = ensureGitCommitExtension({ homeDir: home, sourceDir: source });
+    expect(second.installed).toBe(true);
+    expect(second.changed).toBe(false);
+    expect(second.backupPath).toBeNull();
+
+    fs.writeFileSync(path.join(source, "extension.js"), "// v2\n");
+    const third = ensureGitCommitExtension({ homeDir: home, sourceDir: source });
+    expect(third.changed).toBe(true);
+    expect(third.backupPath).toBeTruthy();
+    expect(fs.readFileSync(path.join(targetDir, "extension.js"), "utf8")).toBe("// v2\n");
+    expect(fs.readFileSync(path.join(third.backupPath, "extension.js"), "utf8")).toBe("// v1\n");
+  });
+
+  test("removeGitCommitExtension removes only the owned extension directory and record", () => {
+    const home = path.join(tmpRoot, "extension-remove-home");
+    const source = path.join(tmpRoot, "extension-remove-source");
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, "package.json"), JSON.stringify({
+      name: "magpie-git-commit",
+      publisher: "magpie-local",
+      version: "0.1.0",
+    }));
+    fs.writeFileSync(path.join(source, "extension.js"), "// remove me\n");
+    const result = ensureGitCommitExtension({ homeDir: home, sourceDir: source });
+    const sibling = path.join(cursorExtensionsPath(home), "someone.else-1.0.0");
+    fs.mkdirSync(sibling, { recursive: true });
+    const removed = removeGitCommitExtension({ homeDir: home });
+    expect(removed.removed).toBe(true);
+    expect(removed.path).toBe(result.path);
+    expect(fs.existsSync(result.path)).toBe(false);
+    expect(fs.existsSync(cursorExtensionOwnershipPath(home))).toBe(false);
+    expect(fs.existsSync(sibling)).toBe(true);
+  });
+
+  test("registers the extension in extensions.json with backup and clears .obsolete marker", () => {
+    const home = path.join(tmpRoot, "extension-manifest-home");
+    const source = path.join(tmpRoot, "extension-manifest-source");
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(source, "package.json"), JSON.stringify({
+      name: "magpie-git-commit",
+      publisher: "magpie-local",
+      version: "0.1.0",
+    }));
+    fs.writeFileSync(path.join(source, "extension.js"), "// manifest test\n");
+    const extensionsDir = cursorExtensionsPath(home);
+    fs.mkdirSync(extensionsDir, { recursive: true });
+    const manifestPath = path.join(extensionsDir, "extensions.json");
+    const existingEntry = {
+      identifier: { id: "other.extension", uuid: "11111111-1111-4111-8111-111111111111" },
+      version: "1.0.0",
+      location: { $mid: 1, path: path.join(extensionsDir, "other.extension-1.0.0"), scheme: "file" },
+      relativeLocation: "other.extension-1.0.0",
+      metadata: { installedTimestamp: 1, pinned: false, source: "gallery" },
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify([existingEntry]));
+    const obsoletePath = path.join(extensionsDir, ".obsolete");
+    fs.writeFileSync(obsoletePath, JSON.stringify({
+      "magpie-local.magpie-git-commit-0.1.0": true,
+      "other.extension-1.0.0": true,
+    }));
+
+    const result = ensureGitCommitExtension({ homeDir: home, sourceDir: source });
+    expect(result.installed).toBe(true);
+    expect(result.manifestChanged).toBe(true);
+    expect(result.obsoleteChanged).toBe(true);
+    const backupPath = `${manifestPath}${CURSOR_BACKUP_SUFFIX}`;
+    expect(fs.existsSync(backupPath)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(backupPath, "utf8"))).toEqual([existingEntry]);
+    const entries = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toEqual(existingEntry);
+    const ours = entries.find((entry) => entry.identifier.id === GIT_COMMIT_EXTENSION_ID);
+    expect(ours.version).toBe("0.1.0");
+    expect(ours.location.path).toBe(result.path);
+    expect(ours.relativeLocation).toBe("magpie-local.magpie-git-commit-0.1.0");
+    const obsolete = JSON.parse(fs.readFileSync(obsoletePath, "utf8"));
+    expect(obsolete["magpie-local.magpie-git-commit-0.1.0"]).toBeUndefined();
+    expect(obsolete["other.extension-1.0.0"]).toBe(true);
+    expect(fs.existsSync(`${obsoletePath}${CURSOR_BACKUP_SUFFIX}`)).toBe(true);
+
+    const second = ensureGitCommitExtension({ homeDir: home, sourceDir: source });
+    expect(second.manifestChanged).toBe(false);
+    expect(second.obsoleteChanged).toBe(false);
+
+    const removed = removeGitCommitExtension({ homeDir: home });
+    expect(removed.removed).toBe(true);
+    expect(removed.manifestChanged).toBe(true);
+    expect(JSON.parse(fs.readFileSync(manifestPath, "utf8"))).toEqual([existingEntry]);
+  });
+
+  test("bundled extension source directory is present", () => {
+    const source = defaultGitCommitExtensionSourceDir();
+    expect(fs.existsSync(path.join(source, "package.json"))).toBe(true);
+    expect(fs.existsSync(path.join(source, "extension.js"))).toBe(true);
+    expect(fs.existsSync(path.join(source, "lib", "commit-message.cjs"))).toBe(true);
+  });
+});
+
 describe("private inference config", () => {
   test("creates the default config only when missing", () => {
     const file = path.join(tmpRoot, "new-config", "private-inference.toml");
@@ -303,6 +446,15 @@ describe("ensureIntegration", () => {
     });
     expect(result.privateConfigCreated).toBe(true);
     expect(fs.existsSync(privatePath)).toBe(true);
+    expect(result.gitCommitExtension.installed).toBe(true);
+    expect(result.gitCommitExtension.changed).toBe(true);
+    expect(result.gitCommitExtension.extensionId).toBe("magpie-local.magpie-git-commit");
+    expect(result.gitCommitExtension.path).toBe(
+      path.join(cursorExtensionsPath(home), "magpie-local.magpie-git-commit-0.1.0"),
+    );
+    expect(fs.existsSync(path.join(result.gitCommitExtension.path, "extension.js"))).toBe(true);
+    expect(fs.existsSync(cursorExtensionOwnershipPath(home))).toBe(true);
+    expect(result.envApplied).toBe(true);
     expect(result.envApplied).toBe(true);
     expect(result.launchAgentLoaded).toBe(true);
     expect(fs.existsSync(envScriptPath(home))).toBe(true);
@@ -355,7 +507,7 @@ describe("ensureIntegration", () => {
       "theme": "dark",
     }));
     const exec = () => Buffer.from("");
-    ensureIntegration({
+    const ensured = ensureIntegration({
       config: { proxyPort: 3428, privateInferenceConfigPath: path.join(home, "private.toml"), log: () => {} },
       homeDir: home,
       platform: "darwin",
@@ -364,6 +516,7 @@ describe("ensureIntegration", () => {
       log: () => {},
       certs: { leafCertPath: "/tmp/leaf.crt" },
     });
+    expect(fs.existsSync(ensured.gitCommitExtension.path)).toBe(true);
     let data = JSON.parse(fs.readFileSync(settings, "utf8"));
     expect(data["http.proxy"]).toBe("http://127.0.0.1:3428");
     expect(data["https.proxy"]).toBe("http://127.0.0.1:3428");
@@ -371,9 +524,35 @@ describe("ensureIntegration", () => {
     expect(removed.envUnset).toBe(true);
     expect(removed.settingsChanged).toBe(true);
     expect(removed.settingsRestored.sort()).toEqual(["http.proxy", "https.proxy"]);
+    expect(removed.extensionRemoved).toBe(true);
+    expect(removed.extensionPath).toBe(ensured.gitCommitExtension.path);
+    expect(fs.existsSync(ensured.gitCommitExtension.path)).toBe(false);
+    expect(fs.existsSync(cursorExtensionOwnershipPath(home))).toBe(false);
     data = JSON.parse(fs.readFileSync(settings, "utf8"));
     expect(data["http.proxy"]).toBe("http://127.0.0.1:9567");
     expect(data["https.proxy"]).toBe("http://127.0.0.1:9567");
     expect(data.theme).toBe("dark");
+  });
+
+  test("skips installing the git commit extension when manageGitCommitExtension is false", () => {
+    const home = path.join(tmpRoot, "integration-no-extension");
+    const exec = () => Buffer.from("");
+    const result = ensureIntegration({
+      config: {
+        proxyPort: 3427,
+        privateInferenceConfigPath: path.join(home, "private.toml"),
+        manageGitCommitExtension: false,
+        log: () => {},
+      },
+      homeDir: home,
+      platform: "darwin",
+      exec,
+      log: () => {},
+      certs: { leafCertPath: "/tmp/leaf.crt" },
+    });
+    expect(result.gitCommitExtension.installed).toBe(false);
+    expect(result.gitCommitExtension.path).toBeNull();
+    expect(fs.existsSync(cursorExtensionsPath(home))).toBe(false);
+    expect(fs.existsSync(cursorExtensionOwnershipPath(home))).toBe(false);
   });
 });

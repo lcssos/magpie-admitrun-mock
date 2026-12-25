@@ -63,8 +63,14 @@ When the plugin's `server` hook starts the 3427 proxy, it automatically and idem
      - `CURSOR_LOCAL_AGENT_API_KEY=<magpie local gateway key>`
 4. **Private-inference config**
    - Creates `~/.config/magpie/private-inference.toml` pointing at `http://127.0.0.1:3425/v1` if missing; preserves any existing user content.
-5. **Status**
-   - Integration results are saved in `~/.config/magpie/admitrun-mock/state.json` under `integration` (no plaintext key).
+5. **Git commit message extension (fixes disabled Generate Commit Message under Private Inference)**
+   - Cursor Private Inference 3.36.4 statically disables `commit-message` in the workbench (`Off under private inference`), independent of network/entitlement. The plugin installs its bundled local Cursor extension from `cursor-extension/` into `~/.cursor/extensions/magpie-local.magpie-git-commit-0.1.0/`.
+   - The extension activates only in Cursor Private Inference and overrides `cursor.generateGitCommitMessage` (also exposing `magpieAdmitrunMock.generateGitCommitMessage`). When the Git input box's generate button is clicked, it reads the staged diff, calls the local magpie gateway `POST {base_url}/chat/completions`, and fills the SCM input box. Only the staged diff is sent to the local gateway, never to `api2.cursor.sh`.
+   - By default the model is the first entry from `GET {base_url}/models`; set `magpieGitCommit.model` in Cursor settings to override.
+   - Installation registers the extension in `~/.cursor/extensions/extensions.json` (backs up once as `extensions.json.magpie-admitrun-mock.bak`, touches only its own entry) and clears its own `.obsolete` marker; unchanged content is skipped, and an existing target is backed up to `*.bak.<timestamp>` before overwrite; ownership is recorded in `~/.config/magpie/admitrun-mock/cursor-extension-ownership.json`.
+   - **Restart Cursor Private Inference once after install/update to load the extension.** The uninstall/restore script removes the extension and its `extensions.json` entry.
+6. **Status**
+   - Integration results are saved in `~/.config/magpie/admitrun-mock/state.json` under `integration` (no plaintext key), including `integration.gitCommitExtension` with install path, version, and manifest sync status.
 
 ## Environment and baseline
 
@@ -76,11 +82,12 @@ When the plugin's `server` hook starts the 3427 proxy, it automatically and idem
 ## Project layout
 
 - `index.mjs`: magpie plugin entry, exports `{ id, server }`, starts the 3427 MITM proxy and triggers automatic integration; stops the old instance before starting a new one when options change in the same host
-- `lib/config.mjs`: configuration parsing (port, apiHost, caDir, manageEnvironment, upstreamProxy; reads magpie's proxy setting when upstreamProxy is unset)
+- `lib/config.mjs`: configuration parsing (port, apiHost, caDir, manageEnvironment, manageGitCommitExtension, upstreamProxy; reads magpie's proxy setting when upstreamProxy is unset)
 - `lib/ca.mjs`: generates the plugin CA and `api2.cursor.sh` leaf certificate via `openssl`
 - `lib/proto.mjs`: `AdmitRunResponse` protobuf encoding and `AdmitRunRequest` parsing
 - `lib/mitm-proxy.mjs`: 3427 CONNECT proxy, TLS/HTTP2 interception, mock and upstream forwarding (explicit upstream sockets / createConnection bypass host global proxies to avoid loops)
-- `lib/integration.mjs`: automatic CA trust, owns/restores Cursor's `http.proxy`/`https.proxy`, LaunchAgent and environment setup
+- `lib/integration.mjs`: automatic CA trust, owns/restores Cursor's `http.proxy`/`https.proxy`, installs/removes the local Git commit message extension, LaunchAgent and environment setup
+- `cursor-extension/`: bundled local Cursor extension (`package.json`, `extension.js`, `lib/commit-message.cjs`) that works around the client-side Generate Commit Message gate under Private Inference
 - `page/index.html`: magpie plugin page
 - `config/private-inference.toml`: private-inference config template pointing at magpie
 - `scripts/init-ca.sh`, `scripts/install-ca.sh`, `scripts/launch-cursor.sh`: optional debugging/emergency scripts (not required in the main flow)
@@ -94,7 +101,7 @@ When the plugin's `server` hook starts the 3427 proxy, it automatically and idem
 /Applications/magpie.app/Contents/MacOS/magpie plugin add "$(pwd)"
 ```
 
-Make sure the plugin is enabled (magpie's Plugins page or `magpie plugin list`). After it starts, it automatically performs the configuration above and listens on `127.0.0.1:3427`.
+Make sure the plugin is enabled (magpie's Plugins page or `magpie plugin list`). After it starts, it automatically performs the configuration above and listens on `127.0.0.1:3427`, and installs/updates the local Git commit message extension (restart Cursor Private Inference once after installing or updating it to load the extension).
 
 ### 2. Apply the environment
 
@@ -111,6 +118,8 @@ Make sure the plugin is enabled (magpie's Plugins page or `magpie plugin list`).
   ```
 - Plugin upstream connections use explicit sockets / `createConnection` and ignore process-environment proxies; even if magpie inherits launchd `HTTPS_PROXY=http://127.0.0.1:3427` after restart, its upstream requests cannot loop back into the plugin.
 - Set `"manageEnvironment": false` to disable automatic LaunchAgent/environment management (Cursor's `http.proxy`/`https.proxy` ownership and private-inference config remain).
+- Set `"manageGitCommitExtension": false` to skip installing/maintaining the local Git commit message extension.
+- The Git commit message extension sends only the staged diff to the local magpie gateway configured in `private-inference.toml` (default `http://127.0.0.1:3425/v1`) and uses a gateway model; it does not contact `api2.cursor.sh`.
 
 ## Verification
 
@@ -120,7 +129,7 @@ Make sure the plugin is enabled (magpie's Plugins page or `magpie plugin list`).
 bun test
 ```
 
-Covers protobuf, CONNECT/TLS/HTTP2/HTTP1 mock, non-mock api2 forwarding (including H2/H1 via upstreamProxy), non-api2 direct/upstream tunneling, loop avoidance, busy-port retry/cleanup, 502 handling, Cursor proxy settings ownership/restore, environment script and LaunchAgent generation.
+Covers protobuf, CONNECT/TLS/HTTP2/HTTP1 mock, non-mock api2 forwarding (including H2/H1 via upstreamProxy), non-api2 direct/upstream tunneling, loop avoidance, busy-port retry/cleanup, 502 handling, Cursor proxy settings ownership/restore, Git commit message extension core (config parsing/prompt/gateway request/errors) and extension install/manifest/remove, environment script and LaunchAgent generation.
 
 ### Check automatic configuration
 
@@ -133,7 +142,7 @@ launchctl getenv CURSOR_PRIVATE_INFERENCE_CONFIG
 cat ~/.config/magpie/admitrun-mock/state.json
 ```
 
-Expected: `HTTPS_PROXY=http://127.0.0.1:3427`; `integration.envApplied`, `integration.launchAgentLoaded`, and `integration.caTrusted` are `true` in `state.json`, `integration.cursorProxy.active` is `true`, and the backup path and previous values are recorded.
+Expected: `HTTPS_PROXY=http://127.0.0.1:3427`; `integration.envApplied`, `integration.launchAgentLoaded`, and `integration.caTrusted` are `true` in `state.json`, `integration.cursorProxy.active` is `true`, and the backup path and previous values are recorded; `integration.gitCommitExtension.installed` is `true` and `~/.cursor/extensions/extensions.json` contains the `magpie-local.magpie-git-commit` entry.
 
 ### Cursor end-to-end
 
@@ -145,6 +154,7 @@ Expected: `HTTPS_PROXY=http://127.0.0.1:3427`; `integration.envApplied`, `integr
    - `Private inference gateway answered; construction active (... models on http://127.0.0.1:3425/v1 ...)`
 5. The plugin log should show `AdmitRun -> 200 (mock)`, `ReportUsage -> 200 (mock)`, and `(proxy)` forwarding entries; the Agent Host log should have no `permission_denied`.
 6. Send a message in Cursor using a local magpie model; the request should reach the magpie gateway and return normally.
+7. Stage changes in Git and click the generate button in the commit input box (or run “Generate Commit Message” from the command palette): it should no longer show `Off under private inference`, and the input box should be filled with a message generated by the local magpie gateway; the exthost log should show the extension activation and `registered override for cursor.generateGitCommitMessage`.
 
 ### Standalone debugging (optional)
 
@@ -165,12 +175,13 @@ After disabling the magpie plugin, run:
 ./scripts/install-ca.sh --uninstall
 ```
 
-`--restore` removes the LaunchAgent, environment script, and `launchctl` variables, and restores Cursor's `http.proxy` / `https.proxy` from the values recorded by the plugin (keys that were absent are deleted; values the user changed to something else are kept; the backup file is left untouched). You can then delete `~/.config/magpie/admitrun-mock` and `~/.config/magpie/private-inference.toml` if no longer needed.
+`--restore` removes the LaunchAgent, environment script, `launchctl` variables, and the local Git commit message extension installed by the plugin (removes `~/.cursor/extensions/magpie-local.magpie-git-commit-*` and its own `extensions.json` entry; other extensions are untouched), and restores Cursor's `http.proxy` / `https.proxy` from the values recorded by the plugin (keys that were absent are deleted; values the user changed to something else are kept; the backup file is left untouched). You can then delete `~/.config/magpie/admitrun-mock` and `~/.config/magpie/private-inference.toml` if no longer needed.
 
 ## Known limitations and risks
 
 - `HTTPS_PROXY`/`HTTP_PROXY` environment variables affect Cursor and its child processes (such as MCP servers); configure `upstreamProxy` (or magpie's `proxy` setting, used automatically when `upstreamProxy` is unset) or set `manageEnvironment: false` if you need different behavior.
 - An already-running magpie process does not gain the new launchd environment automatically after first install; restart magpie once. From the next login, the LaunchAgent provides it automatically. A restarted magpie may inherit `HTTPS_PROXY=127.0.0.1:3427`; the plugin avoids self-loops with explicit upstream sockets, but if your network needs a proxy for outbound traffic, set magpie's `proxy` setting or the plugin's `upstreamProxy` explicitly.
-- Automatically modifying Cursor user settings (owning `http.proxy`/`https.proxy` after backup and previous-value recording), login keychain trust, the LaunchAgent, and user launchctl environment is local integration behavior; clean up as described above when uninstalling.
+- Automatically modifying Cursor user settings (owning `http.proxy`/`https.proxy` after backup and previous-value recording), installing the local extension and registering it in `extensions.json`, login keychain trust, the LaunchAgent, and user launchctl environment is local integration behavior; clean up as described above when uninstalling.
+- The Git commit message extension depends on Cursor's built-in command ID `cursor.generateGitCommitMessage` and the `vscode.git` API; if a Cursor upgrade renames or changes them it needs re-adaptation. The extension only overrides the command and does not modify Cursor.app files.
 - TLS interception and local CA trust are invasive; terms-of-service and version-compatibility risks apply.
 - Cursor upgrades may change the `PrivateInferenceService` host, TLS/ALPN, configuration keys, or environment-variable precedence; re-verify after upgrading.

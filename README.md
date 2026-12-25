@@ -64,8 +64,14 @@ Cursor 本地模型对话仍走
      - `CURSOR_LOCAL_AGENT_API_KEY=<magpie local gateway key>`
 4. **私有推理配置**
    - 如 `~/.config/magpie/private-inference.toml` 不存在，自动写入指向 `http://127.0.0.1:3425/v1` 的 magpie 配置；已存在则保留用户内容。
-5. **写入状态**
-   - 配置结果记录在 `~/.config/magpie/admitrun-mock/state.json` 的 `integration` 字段（不含 key 明文）。
+5. **Git 提交信息扩展（修复 Private Inference 下 Generate Commit Message 被禁用）**
+   - `Cursor Private Inference` 3.36.4 的 workbench 在客户端静态禁用了 `commit-message` 功能（`Off under private inference`），与网络/白名单无关。插件会把自带的本地 Cursor 扩展 `cursor-extension/` 安装到 `~/.cursor/extensions/magpie-local.magpie-git-commit-0.1.0/`。
+   - 扩展仅在 `Cursor Private Inference` 中激活，接管命令 `cursor.generateGitCommitMessage`（同时提供 `magpieAdmitrunMock.generateGitCommitMessage`）；点击 Git 输入框的生成按钮时读取已暂存 diff，调用本机 magpie 网关 `POST {base_url}/chat/completions` 生成提交信息并填入 SCM 输入框。仅把 staged diff 发给本机网关，不会发往 `api2.cursor.sh`。
+   - 模型默认取 `GET {base_url}/models` 返回的首个模型，可在 Cursor 设置中通过 `magpieGitCommit.model` 指定。
+   - 安装时会在 `~/.cursor/extensions/extensions.json` 登记扩展（首次修改前备份为 `extensions.json.magpie-admitrun-mock.bak`，只增删自身条目）并清理 `.obsolete` 中的自身标记；内容未变时幂等跳过，覆盖前备份旧目录为 `*.bak.<时间戳>`；所有权记录在 `~/.config/magpie/admitrun-mock/cursor-extension-ownership.json`。
+   - **安装/更新该扩展后需要重启一次 Cursor Private Inference 才会加载。** 卸载/恢复脚本会清理该扩展及其 `extensions.json` 条目。
+6. **写入状态**
+   - 配置结果记录在 `~/.config/magpie/admitrun-mock/state.json` 的 `integration` 字段（不含 key 明文），其中 `integration.gitCommitExtension` 记录扩展安装路径、版本与清单变更情况。
 
 ## 环境与基线
 
@@ -77,11 +83,12 @@ Cursor 本地模型对话仍走
 ## 文件结构
 
 - `index.mjs`：magpie 插件入口，导出 `{ id, server }`，启动 3427 MITM 代理并调用自动配置；同一宿主内配置变化时会先停旧实例再启动新实例
-- `lib/config.mjs`：配置解析（端口、apiHost、caDir、manageEnvironment、upstreamProxy；未配置 upstreamProxy 时读取 magpie 设置里的 proxy）
+- `lib/config.mjs`：配置解析（端口、apiHost、caDir、manageEnvironment、manageGitCommitExtension、upstreamProxy；未配置 upstreamProxy 时读取 magpie 设置里的 proxy）
 - `lib/ca.mjs`：使用 `openssl` 生成插件 CA 与 `api2.cursor.sh` 叶子证书
 - `lib/proto.mjs`：`AdmitRunResponse` protobuf 编码与 `AdmitRunRequest` 解析
 - `lib/mitm-proxy.mjs`：3427 CONNECT 代理、TLS/HTTP2 拦截、mock 与上游转发（自建上游 socket / createConnection 绕过宿主全局代理，避免自循环）
-- `lib/integration.mjs`：自动配置 CA 信任、托管/恢复 Cursor 的 `http.proxy`/`https.proxy`、生成/加载 LaunchAgent 与环境变量
+- `lib/integration.mjs`：自动配置 CA 信任、托管/恢复 Cursor 的 `http.proxy`/`https.proxy`、安装/卸载本地 Git 提交信息扩展、生成/加载 LaunchAgent 与环境变量
+- `cursor-extension/`：随插件安装的本地 Cursor 扩展（`package.json`、`extension.js`、`lib/commit-message.cjs`），修复 Private Inference 下 Generate Commit Message 被客户端门禁禁用的问题
 - `page/index.html`：magpie 插件说明页
 - `config/private-inference.toml`：指向 magpie 的私有推理配置模板
 - `scripts/init-ca.sh`、`scripts/install-ca.sh`、`scripts/launch-cursor.sh`：可选调试/应急脚本（主流程不依赖）
@@ -95,7 +102,7 @@ Cursor 本地模型对话仍走
 /Applications/magpie.app/Contents/MacOS/magpie plugin add "$(pwd)"
 ```
 
-确认插件已启用（magpie 的 Plugins 页面或 `magpie plugin list`）。插件启动后自动完成上述配置并监听 `127.0.0.1:3427`。
+确认插件已启用（magpie 的 Plugins 页面或 `magpie plugin list`）。插件启动后自动完成上述配置并监听 `127.0.0.1:3427`，同时安装/更新本地 Git 提交信息扩展（安装或更新后需重启一次 Cursor Private Inference 才会加载该扩展）。
 
 ### 2. 让环境生效
 
@@ -112,6 +119,8 @@ Cursor 本地模型对话仍走
   ```
 - 插件上游连接使用显式 socket / `createConnection`，不依赖进程环境代理；即使 magpie 重启后继承了 launchd 的 `HTTPS_PROXY=http://127.0.0.1:3427`，也不会把插件上游请求打回自身。
 - 可设置 `"manageEnvironment": false` 关闭插件对 LaunchAgent/环境变量的自动管理（仍会托管 Cursor 的 `http.proxy`/`https.proxy` 与私有配置）。
+- 可设置 `"manageGitCommitExtension": false` 跳过本地 Git 提交信息扩展的安装/维护。
+- Git 提交信息扩展仅把已暂存 diff 发送到 `private-inference.toml` 中配置的本机 magpie 网关（默认 `http://127.0.0.1:3425/v1`），使用网关模型生成文本；不经过 `api2.cursor.sh`。
 
 ## 验证
 
@@ -121,7 +130,7 @@ Cursor 本地模型对话仍走
 bun test
 ```
 
-覆盖 protobuf、CONNECT/TLS/HTTP2/HTTP1 mock、非 mock api2 转发（含经 upstreamProxy 的 H2/H1）、非 api2 隧道/上游转发、自循环规避、端口占用重试与清理、502、Cursor 代理设置托管/恢复、环境脚本与 LaunchAgent 生成。
+覆盖 protobuf、CONNECT/TLS/HTTP2/HTTP1 mock、非 mock api2 转发（含经 upstreamProxy 的 H2/H1）、非 api2 隧道/上游转发、自循环规避、端口占用重试与清理、502、Cursor 代理设置托管/恢复、Git 提交信息扩展核心（配置解析/提示词/网关请求/错误）与扩展安装/清单登记/卸载、环境脚本与 LaunchAgent 生成。
 
 ### 检查自动配置结果
 
@@ -134,7 +143,7 @@ launchctl getenv CURSOR_PRIVATE_INFERENCE_CONFIG
 cat ~/.config/magpie/admitrun-mock/state.json
 ```
 
-期望 `HTTPS_PROXY=http://127.0.0.1:3427`，`state.json` 的 `integration.envApplied`、`integration.launchAgentLoaded`、`integration.caTrusted` 为 `true`，`integration.cursorProxy.active` 为 `true` 且记录了备份路径与原值。
+期望 `HTTPS_PROXY=http://127.0.0.1:3427`，`state.json` 的 `integration.envApplied`、`integration.launchAgentLoaded`、`integration.caTrusted` 为 `true`，`integration.cursorProxy.active` 为 `true` 且记录了备份路径与原值，`integration.gitCommitExtension.installed` 为 `true`；`~/.cursor/extensions/extensions.json` 中包含 `magpie-local.magpie-git-commit` 条目。
 
 ### Cursor 端到端
 
@@ -146,6 +155,7 @@ cat ~/.config/magpie/admitrun-mock/state.json
    - `Private inference gateway answered; construction active (... models on http://127.0.0.1:3425/v1 ...)`
 5. 插件日志应出现 `AdmitRun -> 200 (mock)`、`ReportUsage -> 200 (mock)` 及 `(proxy)` 转发记录；Agent Host 日志无 `permission_denied`。
 6. 在 Cursor 中用本地 magpie 模型发送对话，请求到达 magpie 网关并正常返回。
+7. 在 Git 页面暂存改动后点击提交输入框的生成按钮（或命令面板执行 “Generate Commit Message”）：不再出现 `Off under private inference`，输入框应填入本机 magpie 网关生成的提交信息；exthost 日志应出现扩展激活与 `registered override for cursor.generateGitCommitMessage`。
 
 ### 单独调试（可选）
 
@@ -166,12 +176,13 @@ PROXY_PORT=3427 bun scripts/standalone.mjs
 ./scripts/install-ca.sh --uninstall
 ```
 
-`--restore` 会清理 LaunchAgent、环境脚本、`launchctl` 环境变量，并按插件记录的原值恢复 Cursor 的 `http.proxy` / `https.proxy`（原本不存在的键删除；用户已手动改成其他值的键保留；备份文件保留不动）；如不再需要可删除 `~/.config/magpie/admitrun-mock` 与 `~/.config/magpie/private-inference.toml`。
+`--restore` 会清理 LaunchAgent、环境脚本、`launchctl` 环境变量与插件安装的本地 Git 提交信息扩展（删除 `~/.cursor/extensions/magpie-local.magpie-git-commit-*` 及 `extensions.json` 中自身条目，其他扩展不动），并按插件记录的原值恢复 Cursor 的 `http.proxy` / `https.proxy`（原本不存在的键删除；用户已手动改成其他值的键保留；备份文件保留不动）；如不再需要可删除 `~/.config/magpie/admitrun-mock` 与 `~/.config/magpie/private-inference.toml`。
 
 ## 已知限制与风险
 
 - `HTTPS_PROXY`/`HTTP_PROXY` 环境变量会影响 Cursor 及其子进程（如 MCP 子进程）的网络；可通过插件 `upstreamProxy`（未配置时沿用 magpie 的 `proxy` 设置）配置上游或设置 `manageEnvironment: false` 手动控制。
 - 首次安装后已运行的 magpie 进程不会自动获得新的 launchd 环境，需要重启一次 magpie；重启登录后由 LaunchAgent 自动提供。重启后的 magpie 可能继承 `HTTPS_PROXY=127.0.0.1:3427`，插件本身已通过显式上游 socket 规避自循环，但若网络需要代理出站，建议同时设置 magpie 的 `proxy` 设置或在插件 options 显式设置 `upstreamProxy`。
-- 自动修改 Cursor 用户设置（托管 `http.proxy` / `https.proxy`，首次接管前备份并记录原值）、登录钥匙串信任、LaunchAgent 与用户 launchctl 环境属于本地集成行为；卸载请按上节清理。
+- 自动修改 Cursor 用户设置（托管 `http.proxy` / `https.proxy`，首次接管前备份并记录原值）、安装本地扩展并登记 `extensions.json`、登录钥匙串信任、LaunchAgent 与用户 launchctl 环境属于本地集成行为；卸载请按上节清理。
+- Git 提交信息扩展依赖 Cursor 内置命令 ID `cursor.generateGitCommitMessage` 与 Git 扩展 API `vscode.git`；Cursor 升级后如果改名/改签名需要重新适配。该扩展仅接管命令，不修改 Cursor.app 文件。
 - TLS 拦截与本地 CA 信任具有侵入性；存在服务条款与版本变更风险。
 - Cursor 升级可能改变 `PrivateInferenceService` host、TLS/ALPN、配置键或环境变量优先级；升级后需重新核对。

@@ -77,7 +77,25 @@ if [ "${1:-}" = "--restore" ]; then
   PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
   /bin/launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
   rm -f "$PLIST" "$CA_DIR/set-cursor-env.sh"
-  echo "已清理插件环境与 LaunchAgent 配置；Cursor 设置中由插件占有的代理已按原值恢复。"
+  EXT_OWNERSHIP="$CA_DIR/cursor-extension-ownership.json"
+  if [ -f "$EXT_OWNERSHIP" ]; then
+    EXT_DIR="$(python3 - "$EXT_OWNERSHIP" <<'PYEOF'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    path = data.get("path", "") if isinstance(data, dict) else ""
+    if isinstance(path, str) and path.startswith("/"):
+        print(path)
+except Exception:
+    pass
+PYEOF
+)"
+    if [ -n "$EXT_DIR" ] && [ -d "$EXT_DIR" ]; then
+      rm -rf "$EXT_DIR"
+    fi
+    rm -f "$EXT_OWNERSHIP"
+  fi
+  echo "已清理插件环境、LaunchAgent 与配套 Cursor 扩展；Cursor 设置中由插件占有的代理已按原值恢复。"
   exit 0
 fi
 

@@ -1,0 +1,37 @@
+{
+  "name": "magpie-git-commit",
+  "displayName": "Magpie Git Commit Message",
+  "description": "Generate Git commit messages in Cursor Private Inference through the local magpie gateway.",
+  "version": "0.1.0",
+  "publisher": "magpie-local",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "SCM Providers"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:cursor.generateGitCommitMessage"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "magpieAdmitrunMock.generateGitCommitMessage",
+        "title": "Magpie: Generate Git Commit Message"
+      }
+    ],
+    "configuration": {
+      "title": "Magpie Git Commit",
+      "properties": {
+        "magpieGitCommit.model": {
+          "type": "string",
+          "default": "",
+          "description": "Model ID used for commit message generation. Empty means use the first model listed by the magpie gateway (/v1/models)."
+        }
+      }
+    }
+  },
+  "license": "MIT"
+}
