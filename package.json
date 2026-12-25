@@ -25,6 +25,14 @@
     "private-inference"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lcssos/magpie-admitrun-mock.git"
+  },
+  "homepage": "https://github.com/lcssos/magpie-admitrun-mock#readme",
+  "bugs": {
+    "url": "https://github.com/lcssos/magpie-admitrun-mock/issues"
+  },
   "magpie": {
     "name": "AdmitRun Mock",
     "summary": {
