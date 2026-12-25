@@ -6,7 +6,7 @@
 
 插件加载后会自动完成 Cursor 所需的代理、CA 与私有推理配置，随后直接从应用图标、`open -na` 或 magpie agent 的启动命令启动 Cursor Private Inference 即可生效。
 
-**不修改 Cursor 安装文件，也不占用 Cursor/VS Code 的 `http.proxy` 设置**。代理走 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` 环境变量，插件复用 magpie 已有的 Bun 插件宿主进程，不启动独立代理进程。
+**不修改 Cursor 安装文件；插件会托管 Cursor Private Inference 用户设置中的 `http.proxy` / `https.proxy`**（写入 `http://127.0.0.1:3427`，首次接管前备份原设置并记录原值，停用/卸载时恢复）。代理同时通过 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` 环境变量覆盖子进程，插件复用 magpie 已有的 Bun 插件宿主进程，不启动独立代理进程。
 
 > 仅用于本机个人实验。该插件模拟的是 Cursor 服务端的准入结果，存在服务条款与版本变更风险。
 
@@ -14,6 +14,7 @@
 
 ```
 Cursor Private Inference 3.36.4（未修改）
+  Cursor 用户设置：http.proxy / https.proxy = http://127.0.0.1:3427（插件托管）
   launchd 环境：HTTPS_PROXY / HTTP_PROXY = http://127.0.0.1:3427
                 NO_PROXY = localhost,127.0.0.1,::1,*.local
                 NODE_EXTRA_CA_CERTS = ~/.config/magpie/admitrun-mock/ca.crt
@@ -27,8 +28,9 @@ magpie-admitrun-mock（运行在现有 magpie-bun 插件宿主）
         │     → HTTP/2 或 HTTP/1.1
         │         ├─ POST /aiserver.v1.PrivateInferenceService/AdmitRun → mock 200 proto
         │         ├─ POST /aiserver.v1.PrivateInferenceService/ReportUsage → mock 200 空 proto
-        │         └─ 其他 api2 路径 → 直连 https://api2.cursor.sh 转发
-        └─ CONNECT 其他 host / 其他 HTTP 请求 → 直连目标（或插件 options 配置的通用 upstreamProxy）
+        │         └─ 其他 api2 路径 → 经上游代理转发到 https://api2.cursor.sh
+        └─ CONNECT 其他 host / 其他 HTTP 请求 → 经同一上游代理转发（未配置时直连）
+          上游代理：options.upstreamProxy 优先；未配置时自动沿用 magpie 设置里的 proxy
 
 Cursor 本地模型对话仍走
   private-inference.toml → magpie gateway 127.0.0.1:3425（noProxy 排除）
@@ -46,9 +48,11 @@ Cursor 本地模型对话仍走
    - 在 `~/.config/magpie/admitrun-mock/` 生成插件 CA 与 `api2.cursor.sh` 叶子证书。
    - 通过 `security verify-cert` 校验信任；未信任时自动执行
      `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db <ca.crt>`（可能弹出钥匙串授权确认）。
-2. **清理旧代理设置（不再写入 `http.proxy`）**
-   - 如 Cursor 用户设置中存在旧版本插件写入的 `http.proxy=http://127.0.0.1:3427` 或对应 `http.noProxy`，自动移除；用户自己设置的其他代理值/其他设置原样保留。
-   - 后续不再修改 `http.proxy` / `http.noProxy`，留给其他功能自由使用。
+2. **托管 Cursor 的 `http.proxy` / `https.proxy`**
+   - 首次接管前备份 `~/Library/Application Support/Cursor Private Inference/User/settings.json` 为 `settings.json.magpie-admitrun-mock.bak`，并在 `~/.config/magpie/admitrun-mock/cursor-proxy-ownership.json` 记录这两个键的原值（原本不存在时记为 absent）；`state.json` 的 `integration.cursorProxy` 也记录摘要。
+   - 将 `http.proxy`、`https.proxy` 写入 `http://127.0.0.1:3427`（Cursor 主进程/extension host 优先读取这两个设置而非环境变量）。重复启动幂等，只保留首次接管时记录的原值；用户中途改回其他值时会再次占回插件值。
+   - 停用/卸载时，仅当当前值仍是插件写入值时恢复原值（原本不存在的键删除）；如果用户已手动改成其他值则不覆盖并记录跳过。
+   - 旧版本插件写入的 `http.noProxy` 会继续清理；用户自定义的代理值/其他设置原样保留。
 3. **持久化环境变量**
    - 生成 `~/.config/magpie/admitrun-mock/set-cursor-env.sh`，动态读取 `~/.config/magpie/cursor-local.env` 中的 `CURSOR_LOCAL_AGENT_API_KEY`（不打印 key）。
    - 插件写入并加载 `~/Library/LaunchAgents/com.magpie.admitrun-mock.env.plist`，同时立即执行环境脚本，通过 `launchctl setenv` 设置：
@@ -68,16 +72,16 @@ Cursor 本地模型对话仍走
 - Cursor Private Inference 基线：**3.36.4**，commit `5bc9968f8fd296fb222e9752a5194c9ae05aa760`
 - 插件宿主：`magpie-bun`（magpie 现有进程）
 - CA 与叶子证书目录：`~/.config/magpie/admitrun-mock`（私钥 chmod 600）
-- 建议关闭 Cursor 自动更新（`"update.mode": "none"`）
+- 插件以 3.36.4 为基线；开启 Cursor 自动更新可能在升级后改变 `PrivateInferenceService`/配置行为，升级后需重新核对（必要时暂时设 `"update.mode": "none"`）
 
 ## 文件结构
 
-- `index.mjs`：magpie 插件入口，导出 `{ id, server }`，启动 3427 MITM 代理并调用自动配置
-- `lib/config.mjs`：配置解析（端口、apiHost、caDir、manageEnvironment、upstreamProxy）
+- `index.mjs`：magpie 插件入口，导出 `{ id, server }`，启动 3427 MITM 代理并调用自动配置；同一宿主内配置变化时会先停旧实例再启动新实例
+- `lib/config.mjs`：配置解析（端口、apiHost、caDir、manageEnvironment、upstreamProxy；未配置 upstreamProxy 时读取 magpie 设置里的 proxy）
 - `lib/ca.mjs`：使用 `openssl` 生成插件 CA 与 `api2.cursor.sh` 叶子证书
 - `lib/proto.mjs`：`AdmitRunResponse` protobuf 编码与 `AdmitRunRequest` 解析
-- `lib/mitm-proxy.mjs`：3427 CONNECT 代理、TLS/HTTP2 拦截、mock 与上游转发
-- `lib/integration.mjs`：自动配置 CA 信任、清理旧设置、生成/加载 LaunchAgent 与环境变量
+- `lib/mitm-proxy.mjs`：3427 CONNECT 代理、TLS/HTTP2 拦截、mock 与上游转发（自建上游 socket / createConnection 绕过宿主全局代理，避免自循环）
+- `lib/integration.mjs`：自动配置 CA 信任、托管/恢复 Cursor 的 `http.proxy`/`https.proxy`、生成/加载 LaunchAgent 与环境变量
 - `page/index.html`：magpie 插件说明页
 - `config/private-inference.toml`：指向 magpie 的私有推理配置模板
 - `scripts/init-ca.sh`、`scripts/install-ca.sh`、`scripts/launch-cursor.sh`：可选调试/应急脚本（主流程不依赖）
@@ -101,13 +105,13 @@ Cursor 本地模型对话仍走
 
 ### 3. 与其他代理共存
 
-- 插件不占用 `http.proxy` / `http.noProxy`，Cursor/VS Code 的其他扩展仍可在自己的设置中使用这些代理配置。
-- 注意 Cursor 主进程/extension host 优先读取 `http.proxy` 设置而非环境变量；如果其他功能为整个 Cursor 设置了非空的 `http.proxy`，会覆盖本插件的环境代理并使 AdmitRun 拦截失效，请按需避免全局覆盖或为对应功能使用独立代理配置。
-- 需要让被插件接管的非 `api2.cursor.sh` 流量走其他上游代理时，可在插件 options 配置通用 `upstreamProxy`（如 `http://127.0.0.1:8080`，默认空=直连）：
+- 插件独占托管 Cursor Private Inference 的 `http.proxy` / `https.proxy`（写入 `http://127.0.0.1:3427`），其他扩展需要独立代理时请使用各自的配置项，不要覆盖这两个全局键。
+- 需要让被插件接管的所有流量（包括 api2 上游与非 api2 隧道）走其他上游代理时，可在插件 options 显式配置 `upstreamProxy`；未配置或为空字符串时自动沿用 magpie 设置 `~/.config/magpie/settings.json` 中的 `proxy` 字段，显式 `"direct"` / `"none"` / `false` 强制直连；指向插件自身端口（如 `http://127.0.0.1:3427`）的值会被忽略，避免自循环：
   ```bash
   /Applications/magpie.app/Contents/MacOS/magpie plugin options <插件名> '{"upstreamProxy":"http://127.0.0.1:8080"}'
   ```
-- 可设置 `"manageEnvironment": false` 关闭插件对 LaunchAgent/环境变量的自动管理（仅保留清理旧设置与私有配置）。
+- 插件上游连接使用显式 socket / `createConnection`，不依赖进程环境代理；即使 magpie 重启后继承了 launchd 的 `HTTPS_PROXY=http://127.0.0.1:3427`，也不会把插件上游请求打回自身。
+- 可设置 `"manageEnvironment": false` 关闭插件对 LaunchAgent/环境变量的自动管理（仍会托管 Cursor 的 `http.proxy`/`https.proxy` 与私有配置）。
 
 ## 验证
 
@@ -117,7 +121,7 @@ Cursor 本地模型对话仍走
 bun test
 ```
 
-覆盖 protobuf、CONNECT/TLS/HTTP2/HTTP1 mock、非 mock api2 转发、非 api2 隧道/上游转发、502、设置清理、环境脚本与 LaunchAgent 生成。
+覆盖 protobuf、CONNECT/TLS/HTTP2/HTTP1 mock、非 mock api2 转发（含经 upstreamProxy 的 H2/H1）、非 api2 隧道/上游转发、自循环规避、端口占用重试与清理、502、Cursor 代理设置托管/恢复、环境脚本与 LaunchAgent 生成。
 
 ### 检查自动配置结果
 
@@ -130,12 +134,12 @@ launchctl getenv CURSOR_PRIVATE_INFERENCE_CONFIG
 cat ~/.config/magpie/admitrun-mock/state.json
 ```
 
-期望 `HTTPS_PROXY=http://127.0.0.1:3427`，`state.json` 的 `integration.envApplied`、`integration.launchAgentLoaded`、`integration.caTrusted` 为 `true`。
+期望 `HTTPS_PROXY=http://127.0.0.1:3427`，`state.json` 的 `integration.envApplied`、`integration.launchAgentLoaded`、`integration.caTrusted` 为 `true`，`integration.cursorProxy.active` 为 `true` 且记录了备份路径与原值。
 
 ### Cursor 端到端
 
 1. 确认 app 未被修改（与原始 3.36.4 安装包对比 `out/main.js` 哈希一致）。
-2. 确认 Cursor 用户 `settings.json` 中没有本插件设置的 `http.proxy` / `http.noProxy`。
+2. 确认 Cursor 用户 `settings.json` 中的 `http.proxy` / `https.proxy` 已被插件写入 `http://127.0.0.1:3427`，且备份文件 `settings.json.magpie-admitrun-mock.bak` 存在。
 3. 直接从应用图标 / `open -na` / magpie agent 启动 Cursor（不传参数、不手动设置环境变量）。
 4. Cursor Agent Host 日志应出现：
    - `Private inference config: ~/.config/magpie/private-inference.toml (env)`
@@ -162,12 +166,12 @@ PROXY_PORT=3427 bun scripts/standalone.mjs
 ./scripts/install-ca.sh --uninstall
 ```
 
-`--restore` 会清理 LaunchAgent、环境脚本、`launchctl` 环境变量以及旧的 `http.proxy` 设置；如不再需要可删除 `~/.config/magpie/admitrun-mock` 与 `~/.config/magpie/private-inference.toml`。
+`--restore` 会清理 LaunchAgent、环境脚本、`launchctl` 环境变量，并按插件记录的原值恢复 Cursor 的 `http.proxy` / `https.proxy`（原本不存在的键删除；用户已手动改成其他值的键保留；备份文件保留不动）；如不再需要可删除 `~/.config/magpie/admitrun-mock` 与 `~/.config/magpie/private-inference.toml`。
 
 ## 已知限制与风险
 
-- `HTTPS_PROXY`/`HTTP_PROXY` 环境变量会影响 Cursor 及其子进程（如 MCP 子进程）的网络；可通过插件 `upstreamProxy` 配置上游或设置 `manageEnvironment: false` 手动控制。
-- 首次安装后已运行的 magpie 进程不会自动获得新的 launchd 环境，需要重启一次 magpie；重启登录后由 LaunchAgent 自动提供。
-- 自动修改 Cursor 用户设置（仅清理旧代理键）、登录钥匙串信任、LaunchAgent 与用户 launchctl 环境属于本地集成行为；卸载请按上节清理。
+- `HTTPS_PROXY`/`HTTP_PROXY` 环境变量会影响 Cursor 及其子进程（如 MCP 子进程）的网络；可通过插件 `upstreamProxy`（未配置时沿用 magpie 的 `proxy` 设置）配置上游或设置 `manageEnvironment: false` 手动控制。
+- 首次安装后已运行的 magpie 进程不会自动获得新的 launchd 环境，需要重启一次 magpie；重启登录后由 LaunchAgent 自动提供。重启后的 magpie 可能继承 `HTTPS_PROXY=127.0.0.1:3427`，插件本身已通过显式上游 socket 规避自循环，但若网络需要代理出站，建议同时设置 magpie 的 `proxy` 设置或在插件 options 显式设置 `upstreamProxy`。
+- 自动修改 Cursor 用户设置（托管 `http.proxy` / `https.proxy`，首次接管前备份并记录原值）、登录钥匙串信任、LaunchAgent 与用户 launchctl 环境属于本地集成行为；卸载请按上节清理。
 - TLS 拦截与本地 CA 信任具有侵入性；存在服务条款与版本变更风险。
 - Cursor 升级可能改变 `PrivateInferenceService` host、TLS/ALPN、配置键或环境变量优先级；升级后需重新核对。

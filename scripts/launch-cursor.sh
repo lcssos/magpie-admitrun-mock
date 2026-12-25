@@ -13,9 +13,9 @@ LAUNCH_LOG="${LAUNCH_LOG:-/tmp/cursor-private-inference-admitrun.log}"
 
 cleanup_settings() {
   if [ ! -f "$SETTINGS_FILE" ]; then return 0; fi
-  python3 - "$SETTINGS_FILE" "$PROXY_PORT" <<'PYEOF'
-import json, sys
-path, port = sys.argv[1], sys.argv[2]
+  python3 - "$SETTINGS_FILE" "$PROXY_PORT" "$CA_DIR/cursor-proxy-ownership.json" <<'PYEOF'
+import json, os, sys
+path, port, ownership_path = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -24,9 +24,39 @@ except Exception:
 if not isinstance(data, dict):
     sys.exit(0)
 changed = False
-if data.get("http.proxy") == f"http://127.0.0.1:{port}":
-    data.pop("http.proxy", None)
-    changed = True
+ownership = None
+try:
+    if os.path.exists(ownership_path):
+        with open(ownership_path, "r", encoding="utf-8") as f:
+            ownership = json.load(f)
+except Exception:
+    ownership = None
+if isinstance(ownership, dict) and ownership.get("settingsPath") == path:
+    owned_value = ownership.get("ownedValue") or f"http://127.0.0.1:{port}"
+    previous = ownership.get("previous") or {}
+    skipped = []
+    for key in ("http.proxy", "https.proxy"):
+        if data.get(key) != owned_value:
+            skipped.append(key)
+            continue
+        entry = previous.get(key) or {}
+        if entry.get("present"):
+            if data.get(key) != entry.get("value"):
+                data[key] = entry.get("value")
+                changed = True
+        else:
+            if key in data:
+                data.pop(key, None)
+                changed = True
+    if not skipped:
+        try:
+            os.remove(ownership_path)
+        except OSError:
+            pass
+else:
+    if data.get("http.proxy") == f"http://127.0.0.1:{port}":
+        data.pop("http.proxy", None)
+        changed = True
 legacy_no_proxy = "localhost,127.0.0.1,::1,*.local"
 if data.get("http.noProxy") == legacy_no_proxy or data.get("http.noProxy") == legacy_no_proxy.split(","):
     data.pop("http.noProxy", None)
@@ -47,7 +77,7 @@ if [ "${1:-}" = "--restore" ]; then
   PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
   /bin/launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
   rm -f "$PLIST" "$CA_DIR/set-cursor-env.sh"
-  echo "已清理插件环境与 LaunchAgent 配置；Cursor 设置中的旧代理键已移除。"
+  echo "已清理插件环境与 LaunchAgent 配置；Cursor 设置中由插件占有的代理已按原值恢复。"
   exit 0
 fi
 
@@ -104,7 +134,7 @@ NODE_EXTRA_CA_CERTS="$CA_CERT" \
 CURSOR_PRIVATE_INFERENCE_CONFIG="$PRIVATE_INFERENCE_CONFIG" \
 nohup "$APP_BIN" >"$LAUNCH_LOG" 2>&1 &
 
-echo "已启动 Cursor Private Inference（未修改 app；使用 HTTPS_PROXY 环境变量，不占用 http.proxy）"
+echo "已启动 Cursor Private Inference（未修改 app；通过环境变量与插件托管的 http.proxy/https.proxy 走本地代理）"
 echo "  MITM 代理：http://127.0.0.1:${ACTUAL_PROXY_PORT}"
 echo "  私有推理配置：$PRIVATE_INFERENCE_CONFIG"
 echo "  启动日志：$LAUNCH_LOG"

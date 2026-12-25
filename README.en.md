@@ -6,7 +6,7 @@ A local magpie plugin that intercepts Cursor Private Inference 3.36.4 HTTPS traf
 
 After the plugin loads, it automatically configures Cursor's proxy, CA, and private-inference settings. You can then launch Cursor Private Inference directly from the app icon, `open -na`, or the magpie agent launch command without any extra arguments.
 
-**It does not modify the Cursor installation and does not occupy Cursor/VS Code's `http.proxy` setting.** The proxy uses the `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` environment variables. The plugin reuses magpie's existing Bun plugin host and starts no separate proxy process.
+**It does not modify the Cursor installation; the plugin owns Cursor Private Inference's `http.proxy` / `https.proxy` user settings** (writes `http://127.0.0.1:3427`, backs up the settings and records previous values on first takeover, restores on disable/uninstall). The proxy also uses the `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` environment variables for child processes. The plugin reuses magpie's existing Bun plugin host and starts no separate proxy process.
 
 > For personal local experimentation only. The plugin mocks Cursor's server-side admission result; this carries terms-of-service and version-compatibility risks.
 
@@ -14,6 +14,7 @@ After the plugin loads, it automatically configures Cursor's proxy, CA, and priv
 
 ```
 Cursor Private Inference 3.36.4 (unmodified)
+  Cursor user settings: http.proxy / https.proxy = http://127.0.0.1:3427 (owned by plugin)
   launchd env: HTTPS_PROXY / HTTP_PROXY = http://127.0.0.1:3427
                NO_PROXY = localhost,127.0.0.1,::1,*.local
                NODE_EXTRA_CA_CERTS = ~/.config/magpie/admitrun-mock/ca.crt
@@ -27,8 +28,9 @@ magpie-admitrun-mock (runs in the existing magpie-bun plugin host)
         │     → HTTP/2 or HTTP/1.1
         │         ├─ POST /aiserver.v1.PrivateInferenceService/AdmitRun → mock 200 proto
         │         ├─ POST /aiserver.v1.PrivateInferenceService/ReportUsage → mock 200 empty proto
-        │         └─ other api2 paths → direct forward to https://api2.cursor.sh
-        └─ CONNECT other hosts / other HTTP requests → direct, or the optional generic upstreamProxy option
+        │         └─ other api2 paths → forwarded to https://api2.cursor.sh via the upstream proxy
+        └─ CONNECT other hosts / other HTTP requests → forwarded via the same upstream proxy (direct if none)
+           upstream proxy: options.upstreamProxy wins; otherwise inherits magpie's proxy setting
 
 Cursor's local model turns still go to
   private-inference.toml → magpie gateway 127.0.0.1:3425 (excluded via NO_PROXY)
@@ -45,9 +47,11 @@ When the plugin's `server` hook starts the 3427 proxy, it automatically and idem
 1. **Certificates and CA trust**
    - Generates the plugin CA and `api2.cursor.sh` leaf certificate in `~/.config/magpie/admitrun-mock/`.
    - Verifies trust with `security verify-cert`; if not trusted, runs `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db <ca.crt>` (a keychain authorization prompt may appear).
-2. **Legacy proxy setting cleanup (no longer writes `http.proxy`)**
-   - If Cursor user settings still contain the previous plugin-written `http.proxy=http://127.0.0.1:3427` or matching `http.noProxy`, they are removed automatically; user-defined proxy values and other settings are preserved.
-   - The plugin does not modify `http.proxy` / `http.noProxy` anymore, leaving them free for other features.
+2. **Owns Cursor's `http.proxy` / `https.proxy`**
+   - Before first takeover, backs up `~/Library/Application Support/Cursor Private Inference/User/settings.json` as `settings.json.magpie-admitrun-mock.bak` and records the original values of both keys (absent keys are marked absent) in `~/.config/magpie/admitrun-mock/cursor-proxy-ownership.json`; `state.json`'s `integration.cursorProxy` contains a summary.
+   - Writes `http.proxy` and `https.proxy` as `http://127.0.0.1:3427` (Cursor's main process/extension host prefers these settings over environment variables). Repeated starts are idempotent and keep only the first-recorded original values; if the user edits them meanwhile, the plugin reclaims them.
+   - On disable/uninstall, restores original values only when the current value is still the plugin-written one (deletes keys that were originally absent); if the user changed a value to something else, it is left untouched and the skip is logged.
+   - Legacy `http.noProxy` written by the old plugin is still cleaned up; user-defined proxy values and other settings are preserved.
 3. **Persistent environment variables**
    - Generates `~/.config/magpie/admitrun-mock/set-cursor-env.sh`, which dynamically reads `CURSOR_LOCAL_AGENT_API_KEY` from `~/.config/magpie/cursor-local.env` (never prints the key).
    - Writes and loads `~/Library/LaunchAgents/com.magpie.admitrun-mock.env.plist` and runs the environment script immediately to set via `launchctl setenv`:
@@ -67,16 +71,16 @@ When the plugin's `server` hook starts the 3427 proxy, it automatically and idem
 - Cursor Private Inference baseline: **3.36.4**, commit `5bc9968f8fd296fb222e9752a5194c9ae05aa760`
 - Plugin host: `magpie-bun` (the existing magpie process)
 - CA and leaf certificate directory: `~/.config/magpie/admitrun-mock` (private keys chmod 600)
-- It is recommended to disable Cursor auto-update (`"update.mode": "none"`)
+- The plugin targets the 3.36.4 baseline; enabling Cursor auto-update may change `PrivateInferenceService`/configuration behavior after an upgrade—re-verify after upgrading (set `"update.mode": "none"` temporarily if needed)
 
 ## Project layout
 
-- `index.mjs`: magpie plugin entry, exports `{ id, server }`, starts the 3427 MITM proxy and triggers automatic integration
-- `lib/config.mjs`: configuration parsing (port, apiHost, caDir, manageEnvironment, upstreamProxy)
+- `index.mjs`: magpie plugin entry, exports `{ id, server }`, starts the 3427 MITM proxy and triggers automatic integration; stops the old instance before starting a new one when options change in the same host
+- `lib/config.mjs`: configuration parsing (port, apiHost, caDir, manageEnvironment, upstreamProxy; reads magpie's proxy setting when upstreamProxy is unset)
 - `lib/ca.mjs`: generates the plugin CA and `api2.cursor.sh` leaf certificate via `openssl`
 - `lib/proto.mjs`: `AdmitRunResponse` protobuf encoding and `AdmitRunRequest` parsing
-- `lib/mitm-proxy.mjs`: 3427 CONNECT proxy, TLS/HTTP2 interception, mock and upstream forwarding
-- `lib/integration.mjs`: automatic CA trust, legacy settings cleanup, LaunchAgent and environment setup
+- `lib/mitm-proxy.mjs`: 3427 CONNECT proxy, TLS/HTTP2 interception, mock and upstream forwarding (explicit upstream sockets / createConnection bypass host global proxies to avoid loops)
+- `lib/integration.mjs`: automatic CA trust, owns/restores Cursor's `http.proxy`/`https.proxy`, LaunchAgent and environment setup
 - `page/index.html`: magpie plugin page
 - `config/private-inference.toml`: private-inference config template pointing at magpie
 - `scripts/init-ca.sh`, `scripts/install-ca.sh`, `scripts/launch-cursor.sh`: optional debugging/emergency scripts (not required in the main flow)
@@ -100,13 +104,13 @@ Make sure the plugin is enabled (magpie's Plugins page or `magpie plugin list`).
 
 ### 3. Coexisting with other proxies
 
-- The plugin does not occupy `http.proxy` / `http.noProxy`; other Cursor/VS Code extensions can still use those settings for their own proxies.
-- Note that Cursor's main process/extension host prefers a non-empty `http.proxy` setting over environment variables; setting a global non-empty `http.proxy` for the whole app will override the plugin's environment proxy and break AdmitRun interception. Avoid a global override, or use a separate proxy configuration for those features.
-- To route non-`api2.cursor.sh` traffic handled by the plugin through another upstream proxy, configure the generic `upstreamProxy` plugin option (for example `http://127.0.0.1:8080`; empty by default = direct):
+- The plugin exclusively owns Cursor Private Inference's `http.proxy` / `https.proxy` (writes `http://127.0.0.1:3427`); other extensions needing their own proxy should use their own settings rather than overriding these global keys.
+- To route all traffic handled by the plugin (both api2 upstream and non-api2 tunnels) through another upstream proxy, configure `upstreamProxy` explicitly; when unset or empty it automatically inherits magpie's `proxy` setting in `~/.config/magpie/settings.json`; explicit `"direct"` / `"none"` / `false` forces direct; values pointing back to the plugin's own port (`http://127.0.0.1:3427`) are ignored to avoid loops:
   ```bash
   /Applications/magpie.app/Contents/MacOS/magpie plugin options <plugin-name> '{"upstreamProxy":"http://127.0.0.1:8080"}'
   ```
-- Set `"manageEnvironment": false` to disable automatic LaunchAgent/environment management (legacy setting cleanup and private-inference config remain).
+- Plugin upstream connections use explicit sockets / `createConnection` and ignore process-environment proxies; even if magpie inherits launchd `HTTPS_PROXY=http://127.0.0.1:3427` after restart, its upstream requests cannot loop back into the plugin.
+- Set `"manageEnvironment": false` to disable automatic LaunchAgent/environment management (Cursor's `http.proxy`/`https.proxy` ownership and private-inference config remain).
 
 ## Verification
 
@@ -116,7 +120,7 @@ Make sure the plugin is enabled (magpie's Plugins page or `magpie plugin list`).
 bun test
 ```
 
-Covers protobuf, CONNECT/TLS/HTTP2/HTTP1 mock, non-mock api2 forwarding, non-api2 direct/upstream tunneling, 502 handling, settings cleanup, environment script and LaunchAgent generation.
+Covers protobuf, CONNECT/TLS/HTTP2/HTTP1 mock, non-mock api2 forwarding (including H2/H1 via upstreamProxy), non-api2 direct/upstream tunneling, loop avoidance, busy-port retry/cleanup, 502 handling, Cursor proxy settings ownership/restore, environment script and LaunchAgent generation.
 
 ### Check automatic configuration
 
@@ -129,12 +133,12 @@ launchctl getenv CURSOR_PRIVATE_INFERENCE_CONFIG
 cat ~/.config/magpie/admitrun-mock/state.json
 ```
 
-Expected: `HTTPS_PROXY=http://127.0.0.1:3427`; `integration.envApplied`, `integration.launchAgentLoaded`, and `integration.caTrusted` are `true` in `state.json`.
+Expected: `HTTPS_PROXY=http://127.0.0.1:3427`; `integration.envApplied`, `integration.launchAgentLoaded`, and `integration.caTrusted` are `true` in `state.json`, `integration.cursorProxy.active` is `true`, and the backup path and previous values are recorded.
 
 ### Cursor end-to-end
 
 1. Confirm the app is unmodified (the `out/main.js` hash matches the original 3.36.4 installation).
-2. Confirm Cursor user `settings.json` has no `http.proxy` / `http.noProxy` written by this plugin.
+2. Confirm Cursor user `settings.json` has `http.proxy` / `https.proxy` set to `http://127.0.0.1:3427` by the plugin and the backup `settings.json.magpie-admitrun-mock.bak` exists.
 3. Launch Cursor directly from the app icon / `open -na` / magpie agent (no arguments, no manual environment variables).
 4. The Cursor Agent Host log should show:
    - `Private inference config: ~/.config/magpie/private-inference.toml (env)`
@@ -161,12 +165,12 @@ After disabling the magpie plugin, run:
 ./scripts/install-ca.sh --uninstall
 ```
 
-`--restore` removes the LaunchAgent, environment script, `launchctl` variables, and legacy `http.proxy` values. You can then delete `~/.config/magpie/admitrun-mock` and `~/.config/magpie/private-inference.toml` if no longer needed.
+`--restore` removes the LaunchAgent, environment script, and `launchctl` variables, and restores Cursor's `http.proxy` / `https.proxy` from the values recorded by the plugin (keys that were absent are deleted; values the user changed to something else are kept; the backup file is left untouched). You can then delete `~/.config/magpie/admitrun-mock` and `~/.config/magpie/private-inference.toml` if no longer needed.
 
 ## Known limitations and risks
 
-- `HTTPS_PROXY`/`HTTP_PROXY` environment variables affect Cursor and its child processes (such as MCP servers); configure the plugin's `upstreamProxy` option or `manageEnvironment: false` if you need different behavior.
-- An already-running magpie process does not gain the new launchd environment automatically after first install; restart magpie once. From the next login, the LaunchAgent provides it automatically.
-- Automatically modifying Cursor user settings (only removing legacy proxy keys), login keychain trust, the LaunchAgent, and user launchctl environment is local integration behavior; clean up as described above when uninstalling.
+- `HTTPS_PROXY`/`HTTP_PROXY` environment variables affect Cursor and its child processes (such as MCP servers); configure `upstreamProxy` (or magpie's `proxy` setting, used automatically when `upstreamProxy` is unset) or set `manageEnvironment: false` if you need different behavior.
+- An already-running magpie process does not gain the new launchd environment automatically after first install; restart magpie once. From the next login, the LaunchAgent provides it automatically. A restarted magpie may inherit `HTTPS_PROXY=127.0.0.1:3427`; the plugin avoids self-loops with explicit upstream sockets, but if your network needs a proxy for outbound traffic, set magpie's `proxy` setting or the plugin's `upstreamProxy` explicitly.
+- Automatically modifying Cursor user settings (owning `http.proxy`/`https.proxy` after backup and previous-value recording), login keychain trust, the LaunchAgent, and user launchctl environment is local integration behavior; clean up as described above when uninstalling.
 - TLS interception and local CA trust are invasive; terms-of-service and version-compatibility risks apply.
 - Cursor upgrades may change the `PrivateInferenceService` host, TLS/ALPN, configuration keys, or environment-variable precedence; re-verify after upgrading.

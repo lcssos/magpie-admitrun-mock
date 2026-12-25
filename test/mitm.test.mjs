@@ -324,3 +324,240 @@ describe("MITM direct tunnel for non-api hosts", () => {
     socket.destroy();
   });
 });
+
+describe("MITM upstream proxy and loop avoidance", () => {
+  let tmpDir;
+  let certs;
+  let upstream;
+  let upstreamPort;
+  let upstreamProxy;
+  let upstreamProxyPort;
+  let proxyHits;
+  let proxy;
+  let logs;
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "admitrun-upstream-proxy-test-"));
+    certs = ensureCertificates({ caDir: tmpDir, apiHost: "api2.cursor.sh", log: () => {} });
+    proxyHits = [];
+    upstream = http2.createSecureServer({
+      key: certs.leafKey,
+      cert: certs.leafCert,
+      allowHTTP1: true,
+    });
+    upstream.on("stream", (stream, headers) => {
+      stream.respond({ ":status": 200, "content-type": "application/json" });
+      stream.end(JSON.stringify({ h2: headers[":path"] }));
+    });
+    upstream.on("request", (req, res) => {
+      // Bun 在 allowHTTP1 的 HTTP/2 服务上会同时触发 stream 与 request；
+      // HTTP/2 请求已由 stream 处理器响应，这里只处理 HTTP/1.1。
+      if (req.httpVersionMajor >= 2 || req.headers[":method"] !== undefined) return;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ h1: req.url }));
+    });
+    await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    upstreamPort = upstream.address().port;
+
+    // 伪造 HTTP CONNECT 上游代理（模拟本机 Clash 端口），记录隧道目标。
+    upstreamProxy = http.createServer();
+    upstreamProxy.on("connect", (req, clientSocket, head) => {
+      proxyHits.push(req.url);
+      const i = req.url.lastIndexOf(":");
+      const host = req.url.slice(0, i);
+      const port = Number(req.url.slice(i + 1));
+      const target = net.connect(port, host, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head?.length) target.write(head);
+        clientSocket.pipe(target);
+        target.pipe(clientSocket);
+      });
+      target.on("error", () => {
+        if (!clientSocket.destroyed) {
+          clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+          clientSocket.destroy();
+        }
+      });
+      clientSocket.on("error", () => target.destroy());
+    });
+    await new Promise((resolve) => upstreamProxy.listen(0, "127.0.0.1", resolve));
+    upstreamProxyPort = upstreamProxy.address().port;
+
+    logs = [];
+    proxy = await startMitmProxy({
+      proxyPort: 0,
+      caDir: tmpDir,
+      apiHost: "api2.cursor.sh",
+      upstreamUrl: `https://127.0.0.1:${upstreamPort}`,
+      upstreamServername: "api2.cursor.sh",
+      upstreamCa: certs.caCert,
+      upstreamProxy: `http://127.0.0.1:${upstreamProxyPort}`,
+      log: (line) => logs.push(line),
+    });
+  });
+
+  afterAll(() => {
+    proxy?.stop();
+    try {
+      upstream?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      upstreamProxy?.close();
+    } catch {
+      // ignore
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("routes HTTP/2 api upstream through upstreamProxy", async () => {
+    const before = proxyHits.length;
+    const res = await h2Request(proxy.port, certs.caCert, {
+      path: "/v1/via-proxy-h2",
+      method: "POST",
+      body: Buffer.from("x"),
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body.toString())).toEqual({ h2: "/v1/via-proxy-h2" });
+    expect(proxyHits.slice(before)).toContain(`127.0.0.1:${upstreamPort}`);
+  });
+
+  test("routes HTTP/1.1 api upstream through upstreamProxy", async () => {
+    const before = proxyHits.length;
+    const res = await h1Request(proxy.port, certs.caCert, {
+      path: "/v1/via-proxy-h1",
+      method: "POST",
+      body: Buffer.from("y"),
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body.toString())).toEqual({ h1: "/v1/via-proxy-h1" });
+    expect(proxyHits.slice(before)).toContain(`127.0.0.1:${upstreamPort}`);
+  });
+
+  test("passes createConnection to http2.connect even when env proxy points at the plugin", async () => {
+    const originalConnect = http2.connect;
+    const calls = [];
+    const oldHttpsProxy = process.env.HTTPS_PROXY;
+    const oldMagpieProxy = process.env.MAGPIE_HTTPS_PROXY;
+    process.env.HTTPS_PROXY = `http://127.0.0.1:${proxy.port}`;
+    process.env.MAGPIE_HTTPS_PROXY = `http://127.0.0.1:${proxy.port}`;
+    http2.connect = function connect(authority, options, listener) {
+      calls.push({ authority: String(authority), hasCreateConnection: typeof options?.createConnection === "function" });
+      if (typeof options?.createConnection !== "function") {
+        throw new Error("upstream http2.connect would be hijacked by magpie host proxy");
+      }
+      return originalConnect.call(this, authority, options, listener);
+    };
+    try {
+      const res = await h2Request(proxy.port, certs.caCert, {
+        path: "/v1/no-loop",
+        method: "POST",
+        body: Buffer.from("z"),
+      });
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.body.toString())).toEqual({ h2: "/v1/no-loop" });
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((call) => call.hasCreateConnection)).toBe(true);
+    } finally {
+      http2.connect = originalConnect;
+      if (oldHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = oldHttpsProxy;
+      if (oldMagpieProxy === undefined) delete process.env.MAGPIE_HTTPS_PROXY;
+      else process.env.MAGPIE_HTTPS_PROXY = oldMagpieProxy;
+    }
+  });
+});
+
+describe("MITM port bind retry", () => {
+  test("retries until a busy port is released", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "admitrun-retry-test-"));
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const port = blocker.address().port;
+    const logs = [];
+    const pending = startMitmProxy({
+      proxyPort: port,
+      caDir: tmpDir,
+      apiHost: "api2.cursor.sh",
+      bindRetryMs: 3000,
+      log: (line) => logs.push(line),
+    });
+    setTimeout(() => blocker.close(), 350);
+    try {
+      const proxy = await pending;
+      expect(proxy.port).toBe(port);
+      expect(logs.join("\n")).toContain(`proxy port ${port} busy, retrying`);
+      proxy.stop();
+    } finally {
+      try {
+        blocker.close();
+      } catch {
+        // ignore
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("closes temporary TLS server when bind retries are exhausted", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "admitrun-retry-fail-test-"));
+    const blocker = net.createServer();
+    await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const port = blocker.address().port;
+    try {
+      const error = await startMitmProxy({
+        proxyPort: port,
+        caDir: tmpDir,
+        apiHost: "api2.cursor.sh",
+        bindRetryMs: 300,
+        log: () => {},
+      }).then(() => null, (e) => e);
+      expect(error).toBeInstanceOf(Error);
+    } finally {
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+    // 清理后同一端口可以重新绑定，且没有遗留的临时 TLS server 影响启动。
+    const proxy = await startMitmProxy({
+      proxyPort: port,
+      caDir: tmpDir,
+      apiHost: "api2.cursor.sh",
+      bindRetryMs: 0,
+      log: () => {},
+    });
+    try {
+      expect(proxy.port).toBe(port);
+    } finally {
+      proxy.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("rolling reload can bind the same port concurrently via reusePort", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "admitrun-reuseport-test-"));
+    const probe = net.createServer();
+    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = probe.address().port;
+    await new Promise((resolve) => probe.close(resolve));
+    const first = await startMitmProxy({
+      proxyPort: port,
+      caDir: tmpDir,
+      apiHost: "api2.cursor.sh",
+      log: () => {},
+    });
+    let second;
+    try {
+      // 模拟 magpie 滚动重载：新宿主在旧宿主退出前即可绑定同一个固定端口。
+      second = await startMitmProxy({
+        proxyPort: port,
+        caDir: tmpDir,
+        apiHost: "api2.cursor.sh",
+        log: () => {},
+      });
+      expect(second.port).toBe(port);
+    } finally {
+      second?.stop();
+      first.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
