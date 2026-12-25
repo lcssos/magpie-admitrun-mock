@@ -1,0 +1,49 @@
+{
+  "name": "magpie-admitrun-mock",
+  "version": "0.1.0",
+  "description": "Local magpie plugin that mocks Cursor Private Inference AdmitRun over a loopback MITM proxy and forwards other api2.cursor.sh requests directly.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "lib/",
+    "page/",
+    "scripts/",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "admitrun",
+    "cursor",
+    "private-inference"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "AdmitRun Mock",
+    "summary": {
+      "en": "Mocks Cursor Private Inference AdmitRun over a loopback MITM proxy and forwards other api2.cursor.sh requests directly.",
+      "zh": "在本机回环 MITM 代理上 mock Cursor Private Inference 的 AdmitRun，并将其余 api2.cursor.sh 请求直接转发。"
+    },
+    "page": {
+      "title": "AdmitRun Mock",
+      "titles": {
+        "en": "AdmitRun Mock",
+        "zh": "AdmitRun Mock"
+      },
+      "file": "page/index.html"
+    },
+    "permissions": [],
+    "options": {
+      "proxyPort": 3427,
+      "apiHost": "api2.cursor.sh",
+      "caDir": "~/.config/magpie/admitrun-mock"
+    }
+  }
+}

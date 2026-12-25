@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AdmitRun Mock</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 24px; color: #222; }
+    h1 { font-size: 20px; margin: 0 0 12px; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; }
+    dt { color: #666; }
+    dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    code { background: #f4f4f4; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>AdmitRun Mock</h1>
+  <p>本地回环 MITM 代理：mock Cursor Private Inference 的 <code>AdmitRun</code> / <code>ReportUsage</code>，其余请求直接转发。</p>
+  <dl>
+    <dt>MITM 代理</dt><dd>127.0.0.1:3427</dd>
+    <dt>拦截 Host</dt><dd>api2.cursor.sh</dd>
+    <dt>CA 目录</dt><dd>~/.config/magpie/admitrun-mock</dd>
+    <dt>Mock 路径</dt><dd>/aiserver.v1.PrivateInferenceService/AdmitRun, /aiserver.v1.PrivateInferenceService/ReportUsage</dd>
+  </dl>
+</body>
+</html>

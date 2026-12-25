@@ -1,0 +1,15 @@
+# Cursor Private Inference config pointing at the local magpie gateway.
+# Install to ~/.config/magpie/private-inference.toml and set
+# CURSOR_PRIVATE_INFERENCE_CONFIG to that path when launching Cursor.
+
+[models]
+auto_review_with_turn_model = true
+
+[features]
+web_fetch = true
+
+[model_providers.magpie]
+base_url = "http://127.0.0.1:3425/v1"
+env_key = ["CURSOR_LOCAL_AGENT_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+api_backend = "chat_completions"
+show_listed_models = true
