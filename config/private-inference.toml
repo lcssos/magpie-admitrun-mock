@@ -1,6 +1,6 @@
 # Cursor Private Inference config pointing at the local magpie gateway.
-# Install to ~/.config/magpie/private-inference.toml and set
-# CURSOR_PRIVATE_INFERENCE_CONFIG to that path when launching Cursor.
+# Managed automatically by magpie-admitrun-mock at
+# ~/.config/magpie/private-inference.toml; no manual env setup is required.
 
 [models]
 auto_review_with_turn_model = true

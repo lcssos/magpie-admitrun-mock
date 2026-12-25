@@ -43,7 +43,9 @@
     "options": {
       "proxyPort": 3427,
       "apiHost": "api2.cursor.sh",
-      "caDir": "~/.config/magpie/admitrun-mock"
+      "caDir": "~/.config/magpie/admitrun-mock",
+      "manageEnvironment": true,
+      "upstreamProxy": ""
     }
   }
 }

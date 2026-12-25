@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveConfig } from "./lib/config.mjs";
+import { ensureIntegration } from "./lib/integration.mjs";
 import { startMitmProxy } from "./lib/mitm-proxy.mjs";
 
 let started = null;
@@ -14,8 +15,22 @@ async function start(options) {
     proxyPort: config.proxyPort,
     apiHost: config.apiHost,
     caDir: config.caDir,
+    upstreamProxy: config.upstreamProxy,
     log: config.log,
   });
+
+  let integration;
+  try {
+    integration = ensureIntegration({
+      config,
+      log: config.log,
+      certs: mitm.certs,
+    });
+  } catch (error) {
+    config.log(`[admitrun-mock] integration setup failed: ${error?.message || error}`);
+    integration = { error: String(error?.message || error) };
+  }
+
   try {
     fs.mkdirSync(config.caDir, { recursive: true, mode: 0o700 });
     fs.writeFileSync(
@@ -25,13 +40,14 @@ async function start(options) {
         apiHost: config.apiHost,
         pid: process.pid,
         updatedAt: new Date().toISOString(),
+        integration,
       }, null, 2) + "\n",
       { mode: 0o600 },
     );
   } catch (error) {
     config.log(`[admitrun-mock] could not write state.json: ${error?.message || error}`);
   }
-  return { mitm };
+  return { mitm, integration };
 }
 
 export default {
