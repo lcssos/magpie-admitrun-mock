@@ -474,7 +474,9 @@ describe("ensureIntegration", () => {
       caCertPath: "/tmp/ca.crt",
       privateInferenceConfigPath: "/tmp/private-inference.toml",
     });
-    expect(script).toContain("HTTPS_PROXY");
+    expect(script).toContain("unsetenv HTTPS_PROXY");
+    expect(script).toContain("unsetenv HTTP_PROXY");
+    expect(script).not.toMatch(/launchctl setenv HTTPS?_PROXY/);
     expect(script).toContain("NO_PROXY");
     expect(script).toContain("CURSOR_PRIVATE_INFERENCE_CONFIG");
     expect(script).toContain("cursor-local.env");
