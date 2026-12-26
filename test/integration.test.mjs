@@ -479,6 +479,8 @@ describe("ensureIntegration", () => {
     expect(script).not.toMatch(/launchctl setenv HTTPS?_PROXY/);
     expect(script).toContain("NO_PROXY");
     expect(script).toContain("CURSOR_PRIVATE_INFERENCE_CONFIG");
+    expect(script).toContain("CURSOR_LOCAL_AGENT_BASE_URL");
+    expect(script).toContain("CURSOR_LOCAL_AGENT_API_KEY");
     expect(script).toContain("cursor-local.env");
     expect(script).not.toContain("magpie-cursor-local");
 

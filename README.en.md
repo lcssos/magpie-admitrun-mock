@@ -19,6 +19,8 @@ Cursor Private Inference 3.36.4 (unmodified)
                NO_PROXY = localhost,127.0.0.1,::1,*.local
                NODE_EXTRA_CA_CERTS = ~/.config/magpie/admitrun-mock/ca.crt
                CURSOR_PRIVATE_INFERENCE_CONFIG = ~/.config/magpie/private-inference.toml
+               CURSOR_LOCAL_AGENT_BASE_URL = http://127.0.0.1:3425/v1
+               CURSOR_LOCAL_AGENT_API_KEY = <magpie local gateway key>
         │  Cursor HTTP(S) (Chromium + extension host) uses the plugin proxy
         ▼
 magpie-admitrun-mock (runs in the existing magpie-bun plugin host)
@@ -53,11 +55,12 @@ When the plugin's `server` hook starts the 3427 proxy, it automatically and idem
    - On disable/uninstall, restores original values only when the current value is still the plugin-written one (deletes keys that were originally absent); if the user changed a value to something else, it is left untouched and the skip is logged.
    - Legacy `http.noProxy` written by the old plugin is still cleaned up; user-defined proxy values and other settings are preserved.
 3. **Persistent environment variables**
-   - Generates `~/.config/magpie/admitrun-mock/set-cursor-env.sh`, which dynamically reads `CURSOR_LOCAL_AGENT_API_KEY` from `~/.config/magpie/cursor-local.env` (never prints the key).
+   - Generates `~/.config/magpie/admitrun-mock/set-cursor-env.sh`, which dynamically reads `CURSOR_LOCAL_AGENT_BASE_URL` and `CURSOR_LOCAL_AGENT_API_KEY` from `~/.config/magpie/cursor-local.env` (never prints the key).
    - Writes and loads `~/Library/LaunchAgents/com.magpie.admitrun-mock.env.plist` and runs the environment script immediately to set via `launchctl setenv`:
      - `NO_PROXY=localhost,127.0.0.1,::1,*.local`
      - `NODE_EXTRA_CA_CERTS=<ca.crt>`
      - `CURSOR_PRIVATE_INFERENCE_CONFIG=~/.config/magpie/private-inference.toml`
+     - `CURSOR_LOCAL_AGENT_BASE_URL=http://127.0.0.1:3425/v1`
      - `CURSOR_LOCAL_AGENT_API_KEY=<magpie local gateway key>`
    - It does **not** set `HTTP_PROXY` / `HTTPS_PROXY`: those enter the launchd user environment and are inherited by every GUI app. The environment script also runs `launchctl unsetenv HTTPS_PROXY` and `launchctl unsetenv HTTP_PROXY` to remove leftover values from older versions. Cursor uses the proxy only through its `http.proxy` / `https.proxy` user settings.
 4. **Private-inference config**
@@ -138,10 +141,11 @@ launchctl getenv HTTP_PROXY
 launchctl getenv NO_PROXY
 launchctl getenv NODE_EXTRA_CA_CERTS
 launchctl getenv CURSOR_PRIVATE_INFERENCE_CONFIG
+launchctl getenv CURSOR_LOCAL_AGENT_BASE_URL
 cat ~/.config/magpie/admitrun-mock/state.json
 ```
 
-Expected: `HTTPS_PROXY` / `HTTP_PROXY` are empty (not set; Cursor's proxy lives in its `http.proxy` / `https.proxy` user settings); `integration.envApplied`, `integration.launchAgentLoaded`, and `integration.caTrusted` are `true` in `state.json`, `integration.cursorProxy.active` is `true`, and the backup path and previous values are recorded; `integration.gitCommitExtension.installed` is `true` and `~/.cursor/extensions/extensions.json` contains the `magpie-local.magpie-git-commit` entry.
+Expected: `HTTPS_PROXY` / `HTTP_PROXY` are empty (not set; Cursor's proxy lives in its `http.proxy` / `https.proxy` user settings), `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `CURSOR_PRIVATE_INFERENCE_CONFIG`, `CURSOR_LOCAL_AGENT_BASE_URL`, and `CURSOR_LOCAL_AGENT_API_KEY` are set; `integration.envApplied`, `integration.launchAgentLoaded`, and `integration.caTrusted` are `true` in `state.json`, `integration.cursorProxy.active` is `true`, and the backup path and previous values are recorded; `integration.gitCommitExtension.installed` is `true` and `~/.cursor/extensions/extensions.json` contains the `magpie-local.magpie-git-commit` entry.
 
 ### Cursor end-to-end
 
@@ -178,7 +182,7 @@ After disabling the magpie plugin, run:
 
 ## Known limitations and risks
 
-- The plugin no longer exports `HTTP_PROXY` / `HTTPS_PROXY` to launchd (which would affect every GUI app); Cursor uses the proxy only through its `http.proxy` / `https.proxy` user settings. The plugin's own outbound upstream can be configured via `upstreamProxy` (or magpie's `proxy` setting when unset), or set `manageEnvironment: false` to opt out of environment management altogether.
+- The plugin provides Cursor's variables through launchd user environment variables (`NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `CURSOR_PRIVATE_INFERENCE_CONFIG`, `CURSOR_LOCAL_AGENT_BASE_URL`, `CURSOR_LOCAL_AGENT_API_KEY`); other GUI apps inherit them too, and `NODE_EXTRA_CA_CERTS` makes other Node apps additionally trust the plugin CA. The plugin does **not** export `HTTP_PROXY` / `HTTPS_PROXY` (those would change every app's network proxy); Cursor uses the proxy only through its `http.proxy` / `https.proxy` user settings. The plugin's own outbound upstream can be configured via `upstreamProxy` (or magpie's `proxy` setting when unset), or set `manageEnvironment: false` to opt out of environment management altogether.
 - An already-running magpie process does not gain the new launchd environment automatically after first install; restart magpie once. From the next login, the LaunchAgent provides it automatically. If your network needs a proxy for outbound traffic, set magpie's `proxy` setting or the plugin's `upstreamProxy` explicitly.
 - Automatically modifying Cursor user settings (owning `http.proxy`/`https.proxy` after backup and previous-value recording), installing the local extension and registering it in `extensions.json`, login keychain trust, the LaunchAgent, and user launchctl environment is local integration behavior; clean up as described above when uninstalling.
 - The Git commit message extension depends on Cursor's built-in command ID `cursor.generateGitCommitMessage` and the `vscode.git` API; if a Cursor upgrade renames or changes them it needs re-adaptation. The extension only overrides the command and does not modify Cursor.app files.
