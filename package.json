@@ -1,6 +1,6 @@
 {
   "name": "magpie-admitrun-mock",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Local magpie plugin that mocks Cursor Private Inference AdmitRun over a loopback MITM proxy and forwards other api2.cursor.sh requests directly.",
   "type": "module",
   "main": "./index.mjs",
